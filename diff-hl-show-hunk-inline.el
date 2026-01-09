@@ -105,6 +105,20 @@ Compute it from LINES starting at INDEX with a WINDOW-SIZE."
          (index (min index (- len window-size))))
     (diff-hl-show-hunk-inline--splice lines index window-size)))
 
+(defun diff-hl-show-hunk-inline--buffer-lines (buffer)
+  "Return lines from BUFFER preserving text properties."
+  (with-current-buffer buffer
+    (save-excursion
+      (goto-char (point-min))
+      (let (lines)
+        (while (< (point) (point-max))
+          (let* ((start (line-beginning-position))
+                 (end (line-end-position))
+                 (line (buffer-substring start end)))
+            (push line lines))
+          (forward-line 1))
+        (nreverse lines)))))
+
 (defun diff-hl-show-hunk-inline--compute-header (width &optional header)
   "Compute the header of the popup.
 Compute it from some WIDTH, and some optional HEADER text."
@@ -289,7 +303,7 @@ is closed."
     (setq diff-hl-show-hunk-inline--current-popup overlay)
 
     (setq diff-hl-show-hunk-inline--current-lines
-          (mapcar (lambda (s) (replace-regexp-in-string "\n" " " s)) lines))
+          (mapcar #'copy-sequence lines))
     (setq diff-hl-show-hunk-inline--current-header header)
     (setq diff-hl-show-hunk-inline--current-footer footer)
     (setq diff-hl-show-hunk-inline--invoking-command this-command)
@@ -321,24 +335,30 @@ BUFFER is a buffer with the hunk."
   ;; prevent diff-hl-show-hunk-inline-hide from being called twice
   (let ((diff-hl-show-hunk-inline--close-hook nil))
     (diff-hl-show-hunk-inline-hide))
-  (setq diff-hl-show-hunk--hide-function #'diff-hl-show-hunk-inline-hide)
-  (let* ((lines (split-string (with-current-buffer buffer (buffer-string)) "[\n\r]+" ))
+    (setq diff-hl-show-hunk--hide-function #'diff-hl-show-hunk-inline-hide)
+    (let* ((raw-lines (or (diff-hl-show-hunk-inline--buffer-lines buffer) (list "")))
+      (lines (if (string= (car (last raw-lines)) "") (butlast raw-lines) raw-lines))
+      (lines (or lines (list "")))
          (smart-lines diff-hl-show-hunk-inline-smart-lines)
          (original-lines-number (cl-count-if (lambda (s) (string-prefix-p "-" s)) lines))
-         (lines (if (string= (car (last lines)) "" ) (butlast lines) lines))
          (lines (if (and (eq original-lines-number 0) smart-lines)
                     diff-hl-show-hunk--no-lines-removed-message
                   lines))
          (overlay diff-hl-show-hunk--original-overlay)
          (type (overlay-get overlay 'diff-hl-hunk-type))
          (point (if (eq type 'delete) (overlay-start overlay) (overlay-end overlay)))
-         (propertize-line (lambda (l)
-                            (propertize l 'face
-                                        (cond ((string-prefix-p "+" l)
-                                               'diff-added)
-                                              ((string-prefix-p "-" l)
-                                               'diff-removed)))))
-         (propertized-lines (mapcar propertize-line lines)))
+         (decorate-line (lambda (line face)
+                          (let ((line (copy-sequence line)))
+                            (when (and face (> (length line) 0))
+                              (add-face-text-property 0 (length line) face 'append line))
+                            line)))
+         (propertized-lines (mapcar (lambda (l)
+                                      (cond ((string-prefix-p "+" l)
+                                             (funcall decorate-line l 'diff-added))
+                                            ((string-prefix-p "-" l)
+                                             (funcall decorate-line l 'diff-removed))
+                                            (t (copy-sequence l))))
+                                    lines)))
 
     (save-excursion
       ;; Save point in case the hunk is hidden, so next/previous works as expected
